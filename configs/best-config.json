@@ -1,0 +1,112 @@
+{
+  "project": "squid9070",
+  "target_gpu": "AMD Radeon RX 9070 XT (gfx1201, RDNA 4, 16 GiB GDDR6, 32 WGPs / 64 CUs, Wave32)",
+  "os": "Windows 11 x64",
+  "rocm_sdk": "7.2.60201 (C:\\Program Files\\AMD\\ROCm\\7.2)",
+  "measured_hardware_ceilings": {
+    "sustained_gddr6_read_gb_s": 627.85,
+    "sustained_fp16_gemm_tflops": 136.14,
+    "fp8_wmma_tflops": 371.86,
+    "int8_wmma_tops": 353.73,
+    "int4_wmma_tops": 369.16,
+    "dxgi_idle_local_budget_gib": 15.058,
+    "vram_cap_gib": 14.2
+  },
+  "primary_model": {
+    "name": "Huihui-Qwen3.8-27B-abliterated-GSQ-RCO-IQ3_S-mtp.gguf",
+    "arch": "qwen35",
+    "layers": "64 main (48 GDN + 16 Full-Attn) + 1 built-in MTP (blk.64)",
+    "weight_size_gib": 11.29,
+    "theoretical_b1_decode_ceiling_tps": 53.6,
+    "best_ggml_hip_dll": {
+      "runtime_dir": "bin-llama-hip-opt",
+      "levers": [
+        "D0: GGML_HIP_DISABLE_GRAPHS=1 (Windows WDDM)",
+        "D1: Branchless SWAR __vsub4/__vcmpne4 + 64B L0 sign LUT + carry-free IQ2/IQ3 negation in vecdotq.cuh & mmq-load-tiles.cuh",
+        "D3: float4 coalesced GDN state/Q/K access in gated_delta_net.cu (D2a reverted after -8.6% MoE regression)"
+      ],
+      "verified_clean_vram_d1_d3_tg128_tps": 37.97,
+      "verified_clean_vram_d1_d3_pp512_tps": 1240.75,
+      "parity_vs_stock_d1": { "cos_sim": 1.0, "max_abs_diff": 0.0, "greedy_32_match": true }
+    },
+    "native_squid9070_engine": {
+      "binary": "bin/squid9070.exe",
+      "recommended_flags": {
+        "max_speed_b1": "-c 4096 --kv-type f16 --vram-cap 13.6",
+        "max_speed_mtp_code_reasoning": "-c 4096 --kv-type f16 --mtp --draft-k 3 --draft-vocab 32768 --lookup",
+        "max_speed_mtp_prose": "-c 4096 --kv-type f16 --mtp --draft-k 2 --draft-vocab 32768 --lookup",
+        "long_context_16k": "-c 16384 --kv-type q8_0 --vram-cap 13.6",
+        "long_context_32k": "-c 32768 --kv-type q4_0 --vram-cap 13.6"
+      },
+      "verified_clean_vram_b1_tg128_tps": 42.93,
+      "verified_clean_vram_b1_gpu_kernel_tps": 43.38,
+      "verified_clean_vram_b1_pp512_tps": 696.45,
+      "verified_clean_vram_b1_itl_p50_ms": 23.265,
+      "verified_clean_vram_b1_itl_p95_ms": 23.317,
+      "verified_clean_vram_load_s": 6.198,
+      "verified_clean_vram_mtp_code_k3_tps": 70.47,
+      "verified_clean_vram_mtp_reasoning_k3_tps": 63.90,
+      "verified_clean_vram_mtp_prose_k2_tps": 46.90,
+      "verified_exact15_parity_vs_llama_cpp": {
+        "f16_kv": { "cos_sim": 0.999670, "kl_div": 0.0000129, "top16_overlap": 16 },
+        "q8_0_kv": { "cos_sim": 0.999680, "kl_div": 0.0000286, "top16_overlap": 16 },
+        "q4_0_kv": { "cos_sim": 0.998462, "kl_div": 0.0001278, "top16_overlap": 16 }
+      }
+    }
+  },
+  "rapid_dev_model": {
+    "name": "RedSage-Qwen3-8B-Ins.Q8_0.gguf",
+    "arch": "qwen3",
+    "weight_size_gib": 8.11,
+    "theoretical_b1_decode_ceiling_tps": 78.1,
+    "native_squid9070_engine": {
+      "binary": "bin/squid9070.exe",
+      "verified_clean_vram_tg128_pos0_tps": 68.01,
+      "verified_clean_vram_tg128_pos512_tps": 65.97,
+      "verified_clean_vram_tg128_pos4096_tps": 60.72,
+      "verified_clean_vram_pp512_tps": 3487.69,
+      "itl_p50_ms": 14.718,
+      "itl_p95_ms": 14.935,
+      "pct_of_ceiling": 87.1,
+      "load_time_s": 4.92,
+      "dxgi_dedicated_gib": 10.49,
+      "dxgi_shared_gib": 0.0,
+      "parity_vs_llama_cpp": { "cos_sim": 0.999982, "kl_div": 0.000693, "greedy_32_match": true, "tokenize_22_match": true }
+    }
+  },
+  "secondary_moe_models": {
+    "kat_coder_dynamic_v2_recommended": {
+      "name": "KAT-Coder-V2.5-Dev-APEX-dynamic-v2.gguf",
+      "arch": "qwen35moe",
+      "weight_size_gib": 11.90,
+      "theoretical_b1_decode_ceiling_tps": 314.5,
+      "stock_hip_tg128_tps": 84.91,
+      "vulkan_tg128_tps": 102.41,
+      "native_squid9070_engine": {
+        "binary": "bin/squid9070.exe",
+        "recommended_flags": {
+          "max_speed_b1_8k": "-c 8192 --kv-type q8_0",
+          "max_speed_coding_lookup": "-c 8192 --kv-type q8_0 --lookup --draft-k 7",
+          "long_context_32k": "-c 32768 --kv-type q4_0"
+        },
+        "verified_b1_2k_f16_tg128_tps": 174.91,
+        "verified_b1_8k_q8_tg128_tps": 171.81,
+        "verified_b1_32k_q4_tg128_tps": 169.37,
+        "verified_pp512_tps": 1097.14,
+        "verified_lookup_k5_refactor_tps": 310.51,
+        "verified_lookup_k7_bugfix_tps": 406.70,
+        "parity_vs_llama_cpp": { "cos_sim": 0.998666, "top1_match": true, "top16_overlap": 15, "isa_scratch_spills": 0 }
+      }
+    },
+    "kat_coder_i_mini": {
+      "name": "KAT-Coder-V2.5-Dev-APEX-I-Mini.gguf",
+      "arch": "qwen35moe",
+      "weight_size_gib": 12.54,
+      "theoretical_b1_decode_ceiling_tps": 376.6,
+      "stock_hip_tg128_tps": 76.83,
+      "vulkan_tg128_tps": 87.14,
+      "native_squid9070_b1_100pct_vram_tps": 154.02,
+      "native_squid9070_b1_host_embd_tps": 160.83
+    }
+  }
+}

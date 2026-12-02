@@ -1,0 +1,37 @@
+Fix the off-by-one bug in the `pop` method below so that popping the last item resets `head` and `tail` cleanly to 0, and return the complete updated Python class unchanged elsewhere:
+
+class RingBuffer:
+    def __init__(self, capacity: int) -> None:
+        self.capacity = capacity
+        self.buffer = [None] * capacity
+        self.head = 0
+        self.tail = 0
+        self.size = 0
+
+    def push(self, item) -> None:
+        self.buffer[self.tail] = item
+        self.tail = (self.tail + 1) % self.capacity
+        if self.size == self.capacity:
+            self.head = (self.head + 1) % self.capacity
+        else:
+            self.size += 1
+
+    def pop(self):
+        if self.size == 0:
+            raise IndexError("pop from empty buffer")
+        item = self.buffer[self.head]
+        self.buffer[self.head] = None
+        self.head = (self.head + 1) % self.capacity
+        self.size -= 1
+        return item
+
+    def to_list(self) -> list:
+        result = []
+        idx = self.head
+        for _ in range(self.size):
+            result.append(self.buffer[idx])
+            idx = (idx + 1) % self.capacity
+        return result
+
+Complete fixed class:
+```python

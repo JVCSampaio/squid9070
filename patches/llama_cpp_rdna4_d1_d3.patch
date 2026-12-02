@@ -1,0 +1,391 @@
+diff --git a/ggml/src/ggml-cuda/vendors/hip.h b/ggml/src/ggml-cuda/vendors/hip.h
+--- a/ggml/src/ggml-cuda/vendors/hip.h
++++ b/ggml/src/ggml-cuda/vendors/hip.h
+@@ -273,29 +273,39 @@
+ }
+ 
+ static __device__ __forceinline__ int __vsub4(const int a, const int b) {
+-    return __vsubss4(a, b);
++    // SQUID9070 gfx1201: exact 5-instruction wrapping 4x8-bit SWAR subtraction (zero cross-lane borrow).
++    const uint32_t ua = (uint32_t) a;
++    const uint32_t ub = (uint32_t) b;
++    const uint32_t lo = ((ua & 0x00FF00FFu) | 0x01000100u) - (ub & 0x00FF00FFu);
++    const uint32_t hi = (((ua >> 8) & 0x00FF00FFu) | 0x01000100u) - ((ub >> 8) & 0x00FF00FFu);
++    return (int) ((lo & 0x00FF00FFu) | ((hi & 0x00FF00FFu) << 8));
++}
++
++static __device__ __forceinline__ unsigned int __vcmpne4(unsigned int a, unsigned int b) {
++    // SQUID9070 gfx1201: exact 6-instruction branchless 4x8-bit SWAR inequality mask.
++    const uint32_t d  = a ^ b;
++    const uint32_t nz = (((d & 0x7F7F7F7Fu) + 0x7F7F7F7Fu) | d) & 0x80808080u;
++    return (nz - (nz >> 7)) | nz;
+ }
+ 
+ static __device__ __forceinline__ unsigned int __vcmpeq4(unsigned int a, unsigned int b) {
+-    const uint8x4_t& va = reinterpret_cast<const uint8x4_t&>(a);
+-    const uint8x4_t& vb = reinterpret_cast<const uint8x4_t&>(b);
+-    unsigned int c;
+-    uint8x4_t& vc = reinterpret_cast<uint8x4_t&>(c);
+-#pragma unroll
+-    for (int i = 0; i < 4; ++i) {
+-        vc[i] = va[i] == vb[i] ? 0xff : 0x00;
+-    }
+-    return c;
+-}
+-
+-static __device__ __forceinline__ unsigned int __vcmpne4(unsigned int a, unsigned int b) {
+-    const uint8x4_t& va = reinterpret_cast<const uint8x4_t&>(a);
+-    const uint8x4_t& vb = reinterpret_cast<const uint8x4_t&>(b);
+-    unsigned int c;
+-    uint8x4_t& vc = reinterpret_cast<uint8x4_t&>(c);
+-#pragma unroll
+-    for (int i = 0; i < 4; ++i) {
+-        vc[i] = va[i] == vb[i] ? 0x00 : 0xff;
+-    }
+-    return c;
+-}
++    return ~__vcmpne4(a, b);
++}
++
++// SQUID9070 gfx1201: 64-byte L0-constant-cached sign-nibble expansion + exact 2-op negation
++// for strictly positive (1..127) IQ2/IQ3 grid words (min byte >= 1 across all 5 GGML IQ grids).
++static __constant__ uint32_t ggml_hip_sign_mask16[16] = {
++    0x00000000u, 0x000000FFu, 0x0000FF00u, 0x0000FFFFu,
++    0x00FF0000u, 0x00FF00FFu, 0x00FFFF00u, 0x00FFFFFFu,
++    0xFF000000u, 0xFF0000FFu, 0xFF00FF00u, 0xFF00FFFFu,
++    0xFFFF0000u, 0xFFFF00FFu, 0xFFFFFF00u, 0xFFFFFFFFu
++};
++
++static __device__ __forceinline__ int ggml_hip_apply_signs_nz(const uint32_t grid_word, const uint32_t sign_nib) {
++    const uint32_t m = ggml_hip_sign_mask16[sign_nib & 0x0Fu];
++    return (int) ((grid_word ^ m) + (m & 0x01010101u));
++}
++
++static __device__ __forceinline__ uint32_t ggml_hip_unpack_ksigns_byte(const uint8_t v) {
++    return (uint32_t) v ^ ((__popc((uint32_t) v) & 1u) << 7);
++}
+diff --git a/ggml/src/ggml-cuda/vecdotq.cuh b/ggml/src/ggml-cuda/vecdotq.cuh
+--- a/ggml/src/ggml-cuda/vecdotq.cuh
++++ b/ggml/src/ggml-cuda/vecdotq.cuh
+@@ -1058,6 +1058,15 @@
+ #pragma unroll
+     for (int k0 = 0; k0 < 8; k0 += 2) {
+         const uint2 grid_pos = ((const uint2*)iq2xxs_grid)[aux8[k0/2]];
++#if defined(GGML_USE_HIP)
++        const uint32_t sb = ggml_hip_unpack_ksigns_byte(aux32 >> (7 * k0 / 2));
++        const int grid0 = ggml_hip_apply_signs_nz(grid_pos.x, sb);
++        const int u0 = get_int_b4(bq8_1[iqs/2].qs, k0 + 0);
++        sumi = ggml_cuda_dp4a(grid0, u0, sumi);
++        const int grid1 = ggml_hip_apply_signs_nz(grid_pos.y, sb >> 4);
++        const int u1 = get_int_b4(bq8_1[iqs/2].qs, k0 + 1);
++        sumi = ggml_cuda_dp4a(grid1, u1, sumi);
++#else
+         const uint32_t signs = unpack_ksigns(aux32 >> (7 * k0 / 2));
+ 
+         const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1069,6 +1078,7 @@
+         const int grid1 = __vsub4(grid_pos.y ^ signs1, signs1);
+         const int u1 = get_int_b4(bq8_1[iqs/2].qs, k0 + 1);
+         sumi = ggml_cuda_dp4a(grid1, u1, sumi);
++#endif
+     }
+ 
+     const int ls = aux32 >> 27 | 1; // (scale * 2 + 1)
+@@ -1095,6 +1105,13 @@
+ #pragma unroll
+     for (int l0 = 0; l0 < 8; l0 += 2) {
+         const uint2 grid_pos = ((const uint2*)iq2xs_grid)[q2[l0/2] & 0x1FF];
++#if defined(GGML_USE_HIP)
++        const uint32_t sb = ggml_hip_unpack_ksigns_byte(q2[l0/2] >> 9);
++        const int grid_l = ggml_hip_apply_signs_nz(grid_pos.x, sb);
++        const int u0 = get_int_b4(bq8_1[iqs/2].qs, l0 + 0);
++        const int grid_h = ggml_hip_apply_signs_nz(grid_pos.y, sb >> 4);
++        const int u1 = get_int_b4(bq8_1[iqs/2].qs, l0 + 1);
++#else
+         const uint32_t signs = unpack_ksigns(q2[l0/2] >> 9);
+ 
+         const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1104,6 +1121,7 @@
+         const int signs1 = __vcmpne4(signs & 0x80402010, 0);
+         const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+         const int u1 = get_int_b4(bq8_1[iqs/2].qs, l0 + 1);
++#endif
+ 
+         if (l0 < 4) {
+             sumi0 = ggml_cuda_dp4a(grid_l, u0, sumi0);
+@@ -1142,12 +1160,17 @@
+ #pragma unroll
+     for (int l0 = 0; l0 < 8; l0 += 2) {
+         const int * grid_pos = (const int *)(iq2s_grid + (qs[l0/2] | ((qh << (8-l0)) & 0x300)));
+-
++#if defined(GGML_USE_HIP)
++        const uint32_t sb = signs_packed_8[l0/2];
++        const int grid_l = ggml_hip_apply_signs_nz((uint32_t) grid_pos[0], sb);
++        const int grid_h = ggml_hip_apply_signs_nz((uint32_t) grid_pos[1], sb >> 4);
++#else
+         const int signs0 = __vcmpne4(((signs_packed_8[l0/2] & 0x03) << 7) | ((signs_packed_8[l0/2] & 0x0C) << 21), 0x00000000);
+         const int signs1 = __vcmpne4(((signs_packed_8[l0/2] & 0x30) << 3) | ((signs_packed_8[l0/2] & 0xC0) << 17), 0x00000000);
+ 
+         const int grid_l = __vsub4(grid_pos[0] ^ signs0, signs0);
+         const int grid_h = __vsub4(grid_pos[1] ^ signs1, signs1);
++#endif
+ 
+         const int u0 = get_int_b4(bq8_1[iqs/2].qs, l0 + 0);
+         const int u1 = get_int_b4(bq8_1[iqs/2].qs, l0 + 1);
+@@ -1182,6 +1205,13 @@
+ #pragma unroll
+     for (int l0 = 0; l0 < 8; l0 += 2) {
+         const int2 grid_pos = make_int2(iq3xxs_grid[q3[l0 + 0]], iq3xxs_grid[q3[l0 + 1]]);
++#if defined(GGML_USE_HIP)
++        const uint32_t sb = ggml_hip_unpack_ksigns_byte(aux32 >> (7*l0/2));
++        const int grid_l = ggml_hip_apply_signs_nz((uint32_t) grid_pos.x, sb);
++        const int u0 = get_int_b4(bq8_1[iqs/2].qs, l0 + 0);
++        const int grid_h = ggml_hip_apply_signs_nz((uint32_t) grid_pos.y, sb >> 4);
++        const int u1 = get_int_b4(bq8_1[iqs/2].qs, l0 + 1);
++#else
+         const uint32_t signs = unpack_ksigns(aux32 >> (7*l0/2));
+ 
+         const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1193,6 +1223,7 @@
+         const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
+ 
+         const int u1 = get_int_b4(bq8_1[iqs/2].qs, l0 + 1);
++#endif
+ 
+         sumi = ggml_cuda_dp4a(grid_l, u0, sumi);
+         sumi = ggml_cuda_dp4a(grid_h, u1, sumi);
+@@ -1227,12 +1258,17 @@
+         const int2 grid_pos = make_int2(
+             iq3s_grid[qs[l0 + 0] | ((qh << (8 - l0)) & 0x100)],
+             iq3s_grid[qs[l0 + 1] | ((qh << (7 - l0)) & 0x100)]);
+-
++#if defined(GGML_USE_HIP)
++        const uint32_t sb = signs_packed_8[l0/2];
++        const int grid_l = ggml_hip_apply_signs_nz((uint32_t) grid_pos.x, sb);
++        const int grid_h = ggml_hip_apply_signs_nz((uint32_t) grid_pos.y, sb >> 4);
++#else
+         const int signs0 = __vcmpne4(((signs_packed_8[l0/2] & 0x03) << 7) | ((signs_packed_8[l0/2] & 0x0C) << 21), 0x00000000);
+         const int signs1 = __vcmpne4(((signs_packed_8[l0/2] & 0x30) << 3) | ((signs_packed_8[l0/2] & 0xC0) << 17), 0x00000000);
+ 
+         const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
+         const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
++#endif
+ 
+         const int u0 = get_int_b4(bq8_1[iqs/2].qs, l0 + 0);
+         const int u1 = get_int_b4(bq8_1[iqs/2].qs, l0 + 1);
+diff --git a/ggml/src/ggml-cuda/mmq-load-tiles.cuh b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
+--- a/ggml/src/ggml-cuda/mmq-load-tiles.cuh
++++ b/ggml/src/ggml-cuda/mmq-load-tiles.cuh
+@@ -1132,6 +1132,11 @@
+ #pragma unroll
+         for (int l = 0; l < QR2_XXS; ++l) {
+             const uint2 grid_pos = ((const uint2*)iq2xxs_grid)[aux8[l]];
++#if defined(GGML_USE_HIP)
++            const uint32_t sb = ggml_hip_unpack_ksigns_byte(aux32 >> (7 * l));
++            const int grid0 = ggml_hip_apply_signs_nz(grid_pos.x, sb);
++            const int grid1 = ggml_hip_apply_signs_nz(grid_pos.y, sb >> 4);
++#else
+             const uint32_t signs = unpack_ksigns(aux32 >> (7 * l));
+ 
+             const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1139,6 +1144,7 @@
+ 
+             const int signs1 = __vcmpne4(signs & 0x80402010, 0);
+             const int grid1 = __vsub4(grid_pos.y ^ signs1, signs1);
++#endif
+ 
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+             x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = grid0;
+@@ -1195,6 +1201,11 @@
+     #pragma unroll
+         for (int l = 0; l < QR2_XS; ++l) {
+             const uint2 grid_pos = ((const uint2*)iq2xs_grid)[q2[l] & 0x1FF];
++#if defined(GGML_USE_HIP)
++            const uint32_t sb = ggml_hip_unpack_ksigns_byte(q2[l] >> 9);
++            const int grid_l = ggml_hip_apply_signs_nz(grid_pos.x, sb);
++            const int grid_h = ggml_hip_apply_signs_nz(grid_pos.y, sb >> 4);
++#else
+             const uint32_t signs = unpack_ksigns(q2[l] >> 9);
+ 
+             const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1202,6 +1213,7 @@
+ 
+             const int signs1 = __vcmpne4(signs & 0x80402010, 0);
+             const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
++#endif
+ 
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+             x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = grid_l;
+@@ -1264,12 +1276,17 @@
+ #pragma unroll
+         for (int l = 0; l < QR2_S; ++l) {
+             const int * grid_pos = (const int *)(iq2s_grid + (qs[l] | ((qh << (8-2*l)) & 0x300)));
+-
++#if defined(GGML_USE_HIP)
++            const uint32_t sb = signs_packed_8[l];
++            const int grid_l = ggml_hip_apply_signs_nz((uint32_t) grid_pos[0], sb);
++            const int grid_h = ggml_hip_apply_signs_nz((uint32_t) grid_pos[1], sb >> 4);
++#else
+             const int signs0 = __vcmpne4(((signs_packed_8[l] & 0x03) << 7) | ((signs_packed_8[l] & 0x0C) << 21), 0x00000000);
+             const int signs1 = __vcmpne4(((signs_packed_8[l] & 0x30) << 3) | ((signs_packed_8[l] & 0xC0) << 17), 0x00000000);
+ 
+             const int grid_l = __vsub4(grid_pos[0] ^ signs0, signs0);
+             const int grid_h = __vsub4(grid_pos[1] ^ signs1, signs1);
++#endif
+ 
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+             x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = grid_l;
+@@ -1329,6 +1346,11 @@
+ #pragma unroll
+         for (int l = 0; l < QR3_XXS; ++l) {
+             const int2 grid_pos = make_int2(iq3xxs_grid[q3[2*l+0]], iq3xxs_grid[q3[2*l+1]]);
++#if defined(GGML_USE_HIP)
++            const uint32_t sb = ggml_hip_unpack_ksigns_byte(aux32 >> (7*l));
++            const int grid_l = ggml_hip_apply_signs_nz((uint32_t) grid_pos.x, sb);
++            const int grid_h = ggml_hip_apply_signs_nz((uint32_t) grid_pos.y, sb >> 4);
++#else
+             const uint32_t signs = unpack_ksigns(aux32 >> (7*l));
+ 
+             const int signs0 = __vcmpne4(signs & 0x08040201, 0);
+@@ -1336,6 +1358,7 @@
+ 
+             const int signs1 = __vcmpne4(signs & 0x80402010, 0);
+             const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
++#endif
+ 
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+             x_qs[i*sram_stride + 8*kqsx + (2*l + 0)] = grid_l;
+@@ -1399,12 +1422,17 @@
+             const int2 grid_pos = make_int2(
+                 iq3s_grid[qs[2*l+0] | ((qh << (8 - 2*l)) & 0x100)],
+                 iq3s_grid[qs[2*l+1] | ((qh << (7 - 2*l)) & 0x100)]);
+-
++#if defined(GGML_USE_HIP)
++            const uint32_t sb = signs_packed_8[l];
++            const int grid_l = ggml_hip_apply_signs_nz((uint32_t) grid_pos.x, sb);
++            const int grid_h = ggml_hip_apply_signs_nz((uint32_t) grid_pos.y, sb >> 4);
++#else
+             const int signs0 = __vcmpne4(((signs_packed_8[l] & 0x03) << 7) | ((signs_packed_8[l] & 0x0C) << 21), 0x00000000);
+             const int signs1 = __vcmpne4(((signs_packed_8[l] & 0x30) << 3) | ((signs_packed_8[l] & 0xC0) << 17), 0x00000000);
+ 
+             const int grid_l = __vsub4(grid_pos.x ^ signs0, signs0);
+             const int grid_h = __vsub4(grid_pos.y ^ signs1, signs1);
++#endif
+ 
+ #if defined(AMD_MFMA_AVAILABLE) || defined(TURING_MMA_AVAILABLE) || defined(AMD_WMMA_AVAILABLE)
+             x_qs[i*sram_stride + 8*kqsx + (2*l+0)] = grid_l;
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -50,14 +50,24 @@
+     constexpr int warp_size = ggml_cuda_get_physical_warp_size() < S_v ? ggml_cuda_get_physical_warp_size() : S_v;
+     static_assert(S_v % warp_size == 0, "S_v must be a multiple of warp_size");
+     constexpr int rows_per_lane = (S_v + warp_size - 1) / warp_size;
++#if defined(GGML_USE_HIP)
++    constexpr bool use_vec4 = (!KDA && S_v == 128 && rows_per_lane == 4 && warp_size == 32);
++#else
++    constexpr bool use_vec4 = false;
++#endif
+     float         s_shard[rows_per_lane];
+     // state is stored transposed: M[col][i] = S[i][col], row col is contiguous
+ 
+     ggml_cuda_pdl_sync();
+-#pragma unroll
+-    for (int r = 0; r < rows_per_lane; r++) {
+-        const int i = r * warp_size + lane;
+-        s_shard[r]  = curr_state[i];
++    if constexpr (use_vec4) {
++        const float4 sv = *reinterpret_cast<const float4 *>(curr_state + lane * 4);
++        s_shard[0] = sv.x; s_shard[1] = sv.y; s_shard[2] = sv.z; s_shard[3] = sv.w;
++    } else {
++#pragma unroll
++        for (int r = 0; r < rows_per_lane; r++) {
++            const int i = r * warp_size + lane;
++            s_shard[r]  = curr_state[i];
++        }
+     }
+ 
+     for (int t = 0; t < n_tokens; t++) {
+@@ -74,11 +84,18 @@
+         // Cache k and q in registers
+         float k_reg[rows_per_lane];
+         float q_reg[rows_per_lane];
+-#pragma unroll
+-        for (int r = 0; r < rows_per_lane; r++) {
+-            const int i = r * warp_size + lane;
+-            k_reg[r] = k_t[i];
+-            q_reg[r] = q_t[i];
++        if constexpr (use_vec4) {
++            const float4 kv = *reinterpret_cast<const float4 *>(k_t + lane * 4);
++            const float4 qv = *reinterpret_cast<const float4 *>(q_t + lane * 4);
++            k_reg[0] = kv.x; k_reg[1] = kv.y; k_reg[2] = kv.z; k_reg[3] = kv.w;
++            q_reg[0] = qv.x; q_reg[1] = qv.y; q_reg[2] = qv.z; q_reg[3] = qv.w;
++        } else {
++#pragma unroll
++            for (int r = 0; r < rows_per_lane; r++) {
++                const int i = r * warp_size + lane;
++                k_reg[r] = k_t[i];
++                q_reg[r] = q_t[i];
++            }
+         }
+ 
+         if constexpr (!KDA) {
+@@ -88,7 +105,7 @@
+             float kv_shard = 0.0f;
+ #pragma unroll
+             for (int r = 0; r < rows_per_lane; r++) {
+-                kv_shard += s_shard[r] * k_reg[r];
++                kv_shard = fmaf(s_shard[r], k_reg[r], kv_shard);
+             }
+             float kv_col = warp_reduce_sum<warp_size>(kv_shard);
+ 
+@@ -100,8 +117,8 @@
+             float attn_partial = 0.0f;
+ #pragma unroll
+             for (int r = 0; r < rows_per_lane; r++) {
+-                s_shard[r]  = g_val * s_shard[r] + k_reg[r] * delta_col;
+-                attn_partial += s_shard[r] * q_reg[r];
++                s_shard[r]   = fmaf(g_val, s_shard[r], k_reg[r] * delta_col);
++                attn_partial = fmaf(s_shard[r], q_reg[r], attn_partial);
+             }
+ 
+             float attn_col = warp_reduce_sum<warp_size>(attn_partial);
+@@ -148,20 +165,30 @@
+             const int target_slot = (int) n_tokens - 1 - t;
+             if (target_slot >= 0 && target_slot < K) {
+                 float * curr_state = state + target_slot * state_slot_stride;
+-#pragma unroll
+-                for (int r = 0; r < rows_per_lane; r++) {
+-                    const int i = r * warp_size + lane;
+-                    curr_state[col * S_v + i] = s_shard[r];
++                if constexpr (use_vec4) {
++                    *reinterpret_cast<float4 *>(curr_state + col * S_v + lane * 4) =
++                        make_float4(s_shard[0], s_shard[1], s_shard[2], s_shard[3]);
++                } else {
++#pragma unroll
++                    for (int r = 0; r < rows_per_lane; r++) {
++                        const int i = r * warp_size + lane;
++                        curr_state[col * S_v + i] = s_shard[r];
++                    }
+                 }
+             }
+         }
+     }
+ 
+     if constexpr (!keep_rs_t) {
+-#pragma unroll
+-        for (int r = 0; r < rows_per_lane; r++) {
+-            const int i          = r * warp_size + lane;
+-            state[col * S_v + i] = s_shard[r];
++        if constexpr (use_vec4) {
++            *reinterpret_cast<float4 *>(state + col * S_v + lane * 4) =
++                make_float4(s_shard[0], s_shard[1], s_shard[2], s_shard[3]);
++        } else {
++#pragma unroll
++            for (int r = 0; r < rows_per_lane; r++) {
++                const int i          = r * warp_size + lane;
++                state[col * S_v + i] = s_shard[r];
++            }
+         }
+     }
+ }

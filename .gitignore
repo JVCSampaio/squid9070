@@ -1,0 +1,32 @@
+# Compiled binaries, build trees, and ROCm runtime DLLs
+bin/
+bin-llama-hip-opt/
+bin-llama-hip-stk/
+bin-b11829-*/
+build-ggml-hip/
+build-ggml-b11829/
+build_*/
+tests/iq_tables_ref.cuh
+*.exe
+*.dll
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.s
+*.hipi
+
+# Benchmark binary dumps, temporary server logs, and ephemeral test output
+benchmarks/*.bin
+benchmarks/*.log
+benchmarks/test_suite_results.json
+
+# External checkouts and local reference directories
+external/
+references/
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/

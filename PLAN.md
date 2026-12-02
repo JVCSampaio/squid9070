@@ -1,0 +1,19 @@
+# SQUID9070 — Implementation & Optimization Plan (`PLAN.md`)
+
+**Target Silicon:** AMD Radeon RX 9070 XT (`gfx1201`, RDNA 4, 32 WGPs / 64 CUs, 16 GiB GDDR6, `627.85 GB/s` sustained read BW, `136.14 TFLOPS` sustained FP16 GEMM, `15.058 GiB` DXGI Local VRAM Budget).
+**Primary Deployment:** Native Windows 11 x64 + ROCm 7.2 HIP SDK (`C:\Program Files\AMD\ROCm\7.2`).
+**Primary Model:** `Huihui-Qwen3.8-27B-abliterated-GSQ-RCO-IQ3_S-mtp.gguf` (`qwen35`, 64 main + 1 MTP layer, 48 GDN + 16 Full Attn, `11.29 GiB`).
+**Secondary Models:** `KAT-Coder-V2.5-Dev-APEX-I-Mini.gguf` (`qwen35moe`, `12.54 GiB`, `376.6 tok/s` ceiling) & `RedSage-Qwen3-8B-Ins.Q8_0.gguf` (`qwen3`, `8.11 GiB`, `78.1 tok/s` ceiling).
+
+## Phase Checklist
+- [x] **Phase 0:** Workspace setup, clone & read `inference-optimisation-skill`, `squid5090`, `llama.cpp` HIP backend, `rocWMMA` `gfx12` builtins.
+- [x] **Phase A:** Hardware characterization (`HARDWARE.md`, `hw_bench.hip`, `hw_bench_part2.hip`, `gfx1201` ISA inspection, `vram_probe.exe`).
+- [x] **Phase B:** Exact GGUF metadata inspection & theoretical ceilings (`THEORY.md`, `models_inventory.json`, `theory_ceilings.json`).
+- [x] **Phase C:** Trustworthy 6-rep `llama.cpp` HIP (`b10975` gfx1201) vs Vulkan (`b12110`) baselines across `Qwen3.8-27B`, `KAT-Coder 35B-A3B`, and `RedSage-Qwen3-8B`, including context spill cliffs and DXGI VRAM residency (`BENCHMARKS.md`, `ledger.jsonl`, `llama_parity_probe.exe`).
+- [x] **Phase D:** Profiled hottest `llama.cpp` HIP ops (`SQUID_PROFILE_OPS=1`), proved 2.76× `IQ3_S` (`548.21 GB/s`) & `588.89 GB/s` `IQ4_XS` & `604.5 GB/s` `Q8_0` in `gemv_gfx1201_lab.hip`, shipped **Lever D1** (`+38.1%` vs stock HIP, **`37.12 t/s`**, beating Vulkan `35.56 t/s`, `cos=1.0000000000`), **Lever D2a** (`MMVQ_PARAMETERS_RDNA4` `nwarps=4`, `cos=1.0000000000`), and **Lever D3** (`gated_delta_net.cu` `float4`).
+- [x] **Phase E:** Implemented & verified **lossless built-in `blk.64` MTP speculative decoding** + 32K pruned draft vocab + hybrid O(1) prompt lookup + exact `149.6 MiB` GDN state snapshot/replay rollback in `squid9070.exe` (`100%` Code K=1, `63.4%` Prose K=2, `75.7%` Reasoning K=2, 100% bit-exact greedy output!).
+- [x] **Phase F:** Implemented static 2-arena `VramArena` + native `FP16`, `Q8_0` (2×), and `Q4_0` (4×) KV cache kernels in `qwen35_kernels.hip` (`KL = 0.0000129 / 0.0000286 / 0.0001278`, 16/16 top-16), supporting up to **32K FP16 / 64K Q8_0 / 128K Q4_0** strictly under `14.2 GiB`.
+- [x] **Phase G:** Built unified native Windows C++20 + HIP `gfx1201` inference runtime (`squid9070.exe`: GGUF loader, exact Qwen2/3/3.5 BPE tokenizer, static GPU arena, zero-spill HIP kernels for `qwen3` & `qwen35`, CLI, per-op profiler, OpenAI-compatible HTTP/SSE server, reproducible `scripts/build_all.ps1`, automated `tests/run_all_tests.py`).
+  - Milestone G1 (`RedSage-Qwen3-8B`): **`68.01 t/s`** (`87.1%` ceiling, `+12.6%` vs stock HIP, `+2.3%` vs Vulkan, `cos=0.999982`, 0 spill).
+  - Milestone G2 (`Qwen3.8-27B`): Complete & parity-verified (`KL=0.0000055`, lossless MTP, Q8_0/Q4_0 KV, 0 ISA scratch spills).
+- [x] **Phase H (Final Clean Dedicated-VRAM Sweep & Autonomous Hill-Climbing):** Completed after ejecting competing `qwen3.5-9b` from LM Studio (`DXGI budget = 13.671 GiB`). Discovered & fixed Windows WDDM secondary-`hipMalloc` demotion via **1-`hipMalloc` `unified_arena_`** (`gdn_recur` `12.22 -> 0.31 ms`, `39.4×`!), fused 96-WG BF16 AB (`2.77 -> 0.11 ms`, `25.2×`!), FP16 Tensile `rocBLAS` prefill (`46.7 -> 696.5 t/s`), and hoisted `Q4_K`/`IQ2_*` MTP verification — hitting **`42.93 t/s` B=1 (`80.1%` ceiling, `+59.7%` vs stock HIP, `+20.7%` vs Vulkan)** and **`70.47 t/s` Code / `63.90 t/s` Reasoning / `46.90 t/s` Prose** with lossless `blk.64` MTP, plus **`37.97 t/s`** (`Qwen3.8-27B`) and **`79.36 t/s`** (`KAT-Coder 35B-A3B`) in patched `ggml-hip.dll` (D1+D3, D2a reverted).

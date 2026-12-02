@@ -1,0 +1,129 @@
+diff --git a/ggml/src/ggml-cuda/gated_delta_net.cu b/ggml/src/ggml-cuda/gated_delta_net.cu
+index ae2374c..620ecb5 100644
+--- a/ggml/src/ggml-cuda/gated_delta_net.cu
++++ b/ggml/src/ggml-cuda/gated_delta_net.cu
+@@ -64,12 +64,37 @@ gated_delta_net_cuda(const float * q,
+ 
+     float         s_shard[rows_per_lane];
+     // state is stored transposed: M[col][i] = S[i][col], row col is contiguous
++#if defined(GGML_USE_HIP)
++    constexpr bool allow_vec4 = (!KDA && (rows_per_lane % 4 == 0) && (S_v >= 64));
++#else
++    constexpr bool allow_vec4 = false;
++#endif
++    constexpr int n_vec4 = rows_per_lane / 4;
++    // Uniform 16-byte alignment guard so non-aligned tensor views safely fall back to scalar loads/stores.
++    const bool use_vec4_state = allow_vec4 &&
++        ((((uintptr_t) curr_state | (uintptr_t) state) & 15u) == 0u) &&
++        ((state_slot_stride & 3) == 0);
++    const bool use_vec4_qk = allow_vec4 && use_vec4_state &&
++        ((((uintptr_t) q | (uintptr_t) k) & 15u) == 0u) &&
++        (((sq1 | sq2 | sq3) & 3) == 0);
+ 
+     ggml_cuda_pdl_sync();
++    if (allow_vec4 && use_vec4_state) {
+ #pragma unroll
+-    for (int r = 0; r < rows_per_lane; r++) {
+-        const int i = r * lanes_per_col + lane_in_col;
+-        s_shard[r]  = curr_state[i];
++        for (int v = 0; v < n_vec4; v++) {
++            const int idx4 = (v * lanes_per_col + lane_in_col) * 4;
++            const float4 sv = *reinterpret_cast<const float4 *>(curr_state + idx4);
++            s_shard[v * 4 + 0] = sv.x;
++            s_shard[v * 4 + 1] = sv.y;
++            s_shard[v * 4 + 2] = sv.z;
++            s_shard[v * 4 + 3] = sv.w;
++        }
++    } else {
++#pragma unroll
++        for (int r = 0; r < rows_per_lane; r++) {
++            const int i = r * lanes_per_col + lane_in_col;
++            s_shard[r]  = curr_state[i];
++        }
+     }
+ 
+     for (int t = 0; t < n_tokens; t++) {
+@@ -86,11 +111,34 @@ gated_delta_net_cuda(const float * q,
+         // Cache k and q in registers
+         float k_reg[rows_per_lane];
+         float q_reg[rows_per_lane];
++        if (allow_vec4 && use_vec4_qk) {
+ #pragma unroll
+-        for (int r = 0; r < rows_per_lane; r++) {
+-            const int i = r * lanes_per_col + lane_in_col;
+-            k_reg[r] = k_t[i];
+-            q_reg[r] = q_t[i];
++            for (int v = 0; v < n_vec4; v++) {
++                const int idx4 = (v * lanes_per_col + lane_in_col) * 4;
++                const float4 kv = *reinterpret_cast<const float4 *>(k_t + idx4);
++                const float4 qv = *reinterpret_cast<const float4 *>(q_t + idx4);
++                k_reg[v * 4 + 0] = kv.x; k_reg[v * 4 + 1] = kv.y; k_reg[v * 4 + 2] = kv.z; k_reg[v * 4 + 3] = kv.w;
++                q_reg[v * 4 + 0] = qv.x; q_reg[v * 4 + 1] = qv.y; q_reg[v * 4 + 2] = qv.z; q_reg[v * 4 + 3] = qv.w;
++            }
++        } else {
++            // Note: if use_vec4_state is true but Q/K views are unaligned, match s_shard's vec4 element order.
++            if (allow_vec4 && use_vec4_state) {
++#pragma unroll
++                for (int v = 0; v < n_vec4; v++) {
++                    const int idx4 = (v * lanes_per_col + lane_in_col) * 4;
++                    k_reg[v * 4 + 0] = k_t[idx4 + 0]; k_reg[v * 4 + 1] = k_t[idx4 + 1];
++                    k_reg[v * 4 + 2] = k_t[idx4 + 2]; k_reg[v * 4 + 3] = k_t[idx4 + 3];
++                    q_reg[v * 4 + 0] = q_t[idx4 + 0]; q_reg[v * 4 + 1] = q_t[idx4 + 1];
++                    q_reg[v * 4 + 2] = q_t[idx4 + 2]; q_reg[v * 4 + 3] = q_t[idx4 + 3];
++                }
++            } else {
++#pragma unroll
++                for (int r = 0; r < rows_per_lane; r++) {
++                    const int i = r * lanes_per_col + lane_in_col;
++                    k_reg[r] = k_t[i];
++                    q_reg[r] = q_t[i];
++                }
++            }
+         }
+ 
+         if constexpr (!KDA) {
+@@ -160,20 +208,38 @@ gated_delta_net_cuda(const float * q,
+             const int target_slot = (int) n_tokens - 1 - t;
+             if (target_slot >= 0 && target_slot < K) {
+                 float * curr_state = state + target_slot * state_slot_stride;
++                if (allow_vec4 && use_vec4_state) {
+ #pragma unroll
+-                for (int r = 0; r < rows_per_lane; r++) {
+-                    const int i = r * lanes_per_col + lane_in_col;
+-                    curr_state[col * S_v + i] = s_shard[r];
++                    for (int v = 0; v < n_vec4; v++) {
++                        const int idx4 = (v * lanes_per_col + lane_in_col) * 4;
++                        *reinterpret_cast<float4 *>(curr_state + col * S_v + idx4) =
++                            make_float4(s_shard[v * 4 + 0], s_shard[v * 4 + 1], s_shard[v * 4 + 2], s_shard[v * 4 + 3]);
++                    }
++                } else {
++#pragma unroll
++                    for (int r = 0; r < rows_per_lane; r++) {
++                        const int i = r * lanes_per_col + lane_in_col;
++                        curr_state[col * S_v + i] = s_shard[r];
++                    }
+                 }
+             }
+         }
+     }
+ 
+     if constexpr (!keep_rs_t) {
++        if (allow_vec4 && use_vec4_state) {
+ #pragma unroll
+-        for (int r = 0; r < rows_per_lane; r++) {
+-            const int i          = r * lanes_per_col + lane_in_col;
+-            state[col * S_v + i] = s_shard[r];
++            for (int v = 0; v < n_vec4; v++) {
++                const int idx4 = (v * lanes_per_col + lane_in_col) * 4;
++                *reinterpret_cast<float4 *>(state + col * S_v + idx4) =
++                    make_float4(s_shard[v * 4 + 0], s_shard[v * 4 + 1], s_shard[v * 4 + 2], s_shard[v * 4 + 3]);
++            }
++        } else {
++#pragma unroll
++            for (int r = 0; r < rows_per_lane; r++) {
++                const int i          = r * lanes_per_col + lane_in_col;
++                state[col * S_v + i] = s_shard[r];
++            }
+         }
+     }
+ }

@@ -1,0 +1,156 @@
+{
+  "qwen38_27b_iq3s": [
+    {
+      "label": "Stock HIP (graphs ON)",
+      "pp512": 986.95,
+      "pp512_std": 49.11,
+      "tg128": 25.42,
+      "tg128_std": 1.0
+    },
+    {
+      "label": "Stock HIP (graphs OFF)",
+      "pp512": 1045.17,
+      "pp512_std": 10.07,
+      "tg128": 26.06,
+      "tg128_std": 0.2
+    },
+    {
+      "label": "PR1 D1+D3 (graphs OFF)",
+      "pp512": 1139.9,
+      "pp512_std": 12.29,
+      "tg128": 33.33,
+      "tg128_std": 0.24
+    },
+    {
+      "label": "PR1 D1+D3 (graphs ON)",
+      "pp512": 1166.37,
+      "pp512_std": 41.74,
+      "tg128": 31.04,
+      "tg128_std": 1.22
+    },
+    {
+      "label": "PR1 + GraphKick (graphs ON)",
+      "pp512": 1068.17,
+      "pp512_std": 70.14,
+      "tg128": 29.46,
+      "tg128_std": 0.8
+    },
+    {
+      "label": "PR1 + WinArena (graphs OFF)",
+      "pp512": 1104.45,
+      "pp512_std": 5.13,
+      "tg128": 32.65,
+      "tg128_std": 1.34
+    },
+    {
+      "label": "PR1 + WinArena + Kick (graphs ON)",
+      "pp512": 1065.14,
+      "pp512_std": 160.67,
+      "tg128": 26.63,
+      "tg128_std": 0.98
+    }
+  ],
+  "kat_35b_moe": [
+    {
+      "label": "Stock HIP (graphs ON)",
+      "pp512": 593.14,
+      "pp512_std": 185.88,
+      "tg128": 48.0,
+      "tg128_std": 7.58
+    },
+    {
+      "label": "Stock HIP (graphs OFF)",
+      "pp512": 537.93,
+      "pp512_std": 45.21,
+      "tg128": 91.68,
+      "tg128_std": 0.48
+    },
+    {
+      "label": "PR1 D1+D3 (graphs OFF)",
+      "pp512": 606.14,
+      "pp512_std": 65.34,
+      "tg128": 85.89,
+      "tg128_std": 6.78
+    },
+    {
+      "label": "PR1 D1+D3 (graphs ON)",
+      "pp512": 519.5,
+      "pp512_std": 34.77,
+      "tg128": 100.71,
+      "tg128_std": 7.51
+    },
+    {
+      "label": "PR1 + GraphKick (graphs ON)",
+      "pp512": 732.25,
+      "pp512_std": 74.59,
+      "tg128": 117.94,
+      "tg128_std": 8.01
+    },
+    {
+      "label": "PR1 + WinArena (graphs OFF)",
+      "pp512": 668.1,
+      "pp512_std": 56.04,
+      "tg128": 87.09,
+      "tg128_std": 15.21
+    },
+    {
+      "label": "PR1 + WinArena + Kick (graphs ON)",
+      "pp512": 509.11,
+      "pp512_std": 41.85,
+      "tg128": 96.54,
+      "tg128_std": 7.63
+    }
+  ],
+  "qwen3_8b_q8": [
+    {
+      "label": "Stock HIP (graphs ON)",
+      "pp512": 3444.79,
+      "pp512_std": 559.64,
+      "tg128": 58.84,
+      "tg128_std": 4.23
+    },
+    {
+      "label": "Stock HIP (graphs OFF)",
+      "pp512": 3657.83,
+      "pp512_std": 619.99,
+      "tg128": 60.26,
+      "tg128_std": 0.7
+    },
+    {
+      "label": "PR1 D1+D3 (graphs OFF)",
+      "pp512": 3623.58,
+      "pp512_std": 522.04,
+      "tg128": 60.88,
+      "tg128_std": 0.28
+    },
+    {
+      "label": "PR1 D1+D3 (graphs ON)",
+      "pp512": 3507.59,
+      "pp512_std": 670.62,
+      "tg128": 61.33,
+      "tg128_std": 0.47
+    },
+    {
+      "label": "PR1 + GraphKick (graphs ON)",
+      "pp512": 3424.63,
+      "pp512_std": 751.17,
+      "tg128": 55.37,
+      "tg128_std": 1.3
+    },
+    {
+      "label": "PR1 + WinArena (graphs OFF)",
+      "pp512": 3744.23,
+      "pp512_std": 710.41,
+      "tg128": 60.79,
+      "tg128_std": 0.7
+    },
+    {
+      "label": "PR1 + WinArena + Kick (graphs ON)",
+      "pp512": 3740.51,
+      "pp512_std": 779.48,
+      "tg128": 60.96,
+      "tg128_std": 0.71
+    }
+  ],
+  "kev_4b_q8_gdn": []
+}
