@@ -11,6 +11,21 @@ The method follows [`squid5090`](https://github.com/tensorfish/squid5090)
 (roofline first, one lever per experiment, control-candidate-control trials),
 applied to RDNA 4 instead of carried over from CUDA.
 
+## Reproduce the KAT-Coder run
+
+After the [build](#build), point the runner at the local GGUF. It checks the
+SHA-256 of the weights, runs six repetitions and saves a timestamped JSON report.
+
+~~~powershell
+python scripts\reproduce.py kat --model "D:\models\KAT-Coder-V2.5-Dev-APEX-dynamic-v2.gguf"
+~~~
+
+[All three presets and reference checks](BENCHMARKS.md#reproduce-a-run)
+
+A [repeat run on December 12](benchmarks/kat-2026-12-12.json) measured
+**169.92 tokens/s** (169.02–170.25) on the RX 9070 XT. The figures below
+come from the original benchmark campaign.
+
 ## Results
 
 Batch size 1 decode, no speculation, weights fully resident in VRAM. Baselines are
@@ -109,7 +124,7 @@ Copy `amdhip64_7.dll`, `rocblas.dll` and `rocblas\library\` from ROCm 7.2 next t
 
 ```powershell
 # Decode benchmark
-.\bin\squid9070.exe bench -m model.gguf -c 8192 --kv-type q8_0 -p 512 -n 128 -r 6
+.\bin\squid9070.exe bench -m model.gguf -c 8192 --kv-type q8_0 --pp 512 --tg 128 --reps 6
 
 # Generation with prompt-lookup speculation
 .\bin\squid9070.exe generate -m model.gguf -c 8192 --kv-type q8_0 --lookup --draft-k 7 -f benchmarks\prompt_bugfix.txt -n 220 --temp 0
@@ -120,12 +135,12 @@ Copy `amdhip64_7.dll`, `rocblas.dll` and `rocblas\library\` from ROCm 7.2 next t
 # Local server
 .\bin\squid9070.exe serve -m model.gguf -c 8192 --kv-type q8_0 --port 8080
 
-# Regression suite (set SQUID9070_MODEL_8B, _27B and _KAT to the GGUF paths first)
-python tests\run_all_tests.py
+# Full regression suite (see BENCHMARKS.md for required probes and weights)
+python tests\run_all_tests.py --full
 ```
 
-The exact GGUF files behind every number are listed in
-[benchmarks/models_inventory.json](benchmarks/models_inventory.json).
+For the three decode presets, model names, reference checks and JSON reports,
+see [Reproduce a run](BENCHMARKS.md#reproduce-a-run).
 
 ## Repository
 

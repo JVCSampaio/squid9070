@@ -1,5 +1,86 @@
 # SQUID9070 — Reproducible Benchmarks (`BENCHMARKS.md`)
 
+## Reproduce a run
+
+Use Windows 11, an RX 9070 XT, ROCm 7.2, an x64 Visual Studio Developer
+PowerShell and Python 3.10+. From the checkout, run the following with the
+weights on a local disk. The runner does not fetch weights or upload results.
+
+~~~powershell
+.\scripts\build_all.ps1 -CheckIsa
+$env:PATH = "$env:ROCM_PATH\bin;$env:PATH"
+Copy-Item "$env:ROCM_PATH\bin\amdhip64_7.dll" .\bin\
+$env:SQUID9070_MODEL_KAT = "D:\models\KAT-Coder-V2.5-Dev-APEX-dynamic-v2.gguf"
+python scripts\reproduce.py kat --dry-run
+python scripts\reproduce.py kat
+~~~
+
+The local HIP DLL keeps the executable on the SDK runtime when the Windows
+system directory contains another revision. Keep the ROCm bin directory on
+PATH for rocBLAS and its kernel library. Close other GPU workloads and finish
+compilation before collecting timings. The first pass hashes the whole GGUF.
+
+| Preset | Environment variable | Expected GGUF |
+|---|---|---|
+| kat | SQUID9070_MODEL_KAT | KAT-Coder-V2.5-Dev-APEX-dynamic-v2.gguf |
+| 27b | SQUID9070_MODEL_27B | Huihui-Qwen3.8-27B-abliterated-GSQ-RCO-IQ3_S-mtp.gguf |
+| 8b | SQUID9070_MODEL_8B | RedSage-Qwen3-8B-Ins.Q8_0.gguf |
+
+The KAT reference file has 12,785,596,800 bytes and SHA-256
+~~~
+a21c2549d1771460f37efb9265b4d402a1594d08012d588ea5ce3d8a0fcd248e
+~~~
+The 8B and 27B presets check filenames and record hashes. Their historical
+hashes are unavailable. Use --model to override the path. A different KAT
+hash or a different 8B/27B filename requires --allow-other-weights.
+
+Each preset uses batch one, context 2048, FP16 KV, 512 prompt tokens, 128
+decode steps, six repetitions and no speculation. The engine warms up with
+one prefill and four decode steps. Each measured decode starts at position
+512. Compare the 8B result with the position-512 column below. The historical
+68.01 tok/s measurement started at position zero.
+
+Reports in benchmarks/runs/ include the exact flags, model and executable
+SHA-256, checkout revision, timing range, median rates, token latency and DXGI
+memory usage. Use --out to set a new filename. Keep the SDK version, driver,
+clock settings and other GPU activity with your report. The timing runner
+measures throughput only. Run the checks below separately.
+
+### Example report
+
+The [December 12 repeat](benchmarks/kat-2026-12-12.json) used the unchanged
+engine from 4ed7d64, ROCm 7.2 and an RX 9070 XT. Median decode was 169.92
+tokens/s after compilation finished. A run during a large parallel C++
+build measured 96.15 tokens/s. Record competing workloads when sharing
+results. Neither run repeats the original stock llama.cpp control.
+
+### Reference checks
+
+Build a shared llama.cpp checkout with Ninja and HIP. Keep its DLLs beside
+the probe. Use the matching header and import library from that build. Record
+its revision with git rev-parse HEAD. For example, with the reference source
+at ..\llama.cpp and its existing build at ..\llama.cpp\build:
+
+~~~powershell
+python -m pip install numpy
+.\scripts\build_probe.ps1 -LlamaSource ..\llama.cpp -LlamaBuild ..\llama.cpp\build
+python tests\run_all_tests.py --quick --probe ..\llama.cpp\build\bin\llama_parity_probe.exe --model-kat "$env:SQUID9070_MODEL_KAT"
+~~~
+
+Quick mode requires KAT or 8B. It compares token IDs and produces fresh
+reference logits in a temporary directory. The KAT gate requires cosine
+similarity above 0.998 and identical top-1. For --full, set all three model
+variables, supply the stock probe and put a second probe built with your
+patched llama.cpp DLLs in bin-llama-hip-opt/ or supply --opt-probe. The full suite also checks
+27B KV modes, patched DLL parity and greedy MTP. Missing required files
+produce a nonzero exit. The CPU-only tests need NumPy and no model files.
+
+~~~powershell
+python -m unittest discover -s tests -p test_reproduce.py -v
+~~~
+
+## Historical measurements
+
 **Hardware:** AMD Radeon RX 9070 XT (`gfx1201`, RDNA 4, 64 CUs / 32 WGPs, 16 GiB GDDR6, `627.85 GB/s` sustained read BW, `136.14 TFLOPS` FP16 GEMM, `15.058 GiB` idle DXGI Local Budget / `13.654–13.671 GiB` active desktop budget) | AMD Ryzen 5 5600 | 32 GiB DDR4 | Windows 11 x64.
 **Software:** ROCm/HIP SDK `7.2.60201` (`C:\Program Files\AMD\ROCm\7.2`), `clang++ 21.0.0`, `llama.cpp` HIP `b10975` (`4c9233c03`), `llama.cpp` Vulkan `b12110`.
 **Methodology:** Single-user concurrency (`c=1`), 6 repetitions (mean ± std for `llama-bench`; median `[min–max]` + ITL p50/p95 for `squid9070.exe`), Control-Candidate-Control (`C1 -> Cand -> C2`), DXGI dedicated/shared residency verification.

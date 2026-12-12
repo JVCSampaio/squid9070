@@ -27,6 +27,7 @@ int main(int argc, char ** argv) {
     bool chat = false;
     bool no_think = true;
     bool do_ppl = false;
+    bool tokens_only = false;
     for (int i = 1; i < argc; ++i) {
         std::string k = argv[i];
         auto nv = [&]() -> std::string { return (i + 1 < argc) ? argv[++i] : ""; };
@@ -41,6 +42,7 @@ int main(int argc, char ** argv) {
         else if (k == "--chat") chat = true;
         else if (k == "--think") no_think = false;
         else if (k == "--logits-out") logits_out = nv();
+        else if (k == "--tokens-only") tokens_only = true;
         else if (k == "--ppl") do_ppl = true;
     }
     if (model_path.empty()) { fprintf(stderr, "Usage: llama_parity_probe -m <gguf> [-p text] [-n gen] [--chat] [--logits-out file] [--ppl]\n"); return 1; }
@@ -50,18 +52,11 @@ int main(int argc, char ** argv) {
 
     llama_model_params mparams = llama_model_default_params();
     mparams.n_gpu_layers = 999;
+    mparams.vocab_only = tokens_only;
     llama_model * model = llama_model_load_from_file(model_path.c_str(), mparams);
     if (!model) { fprintf(stderr, "Failed to load model\n"); return 2; }
     const llama_vocab * vocab = llama_model_get_vocab(model);
     int32_t n_vocab = llama_vocab_n_tokens(vocab);
-
-    llama_context_params cparams = llama_context_default_params();
-    cparams.n_ctx = n_ctx;
-    cparams.n_batch = 512;
-    cparams.n_ubatch = 512;
-    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
-    llama_context * ctx = llama_init_from_model(model, cparams);
-    if (!ctx) { fprintf(stderr, "Failed to init context\n"); return 3; }
 
     std::string text = prompt;
     if (chat) {
@@ -72,6 +67,23 @@ int main(int argc, char ** argv) {
     int n_tok = -llama_tokenize(vocab, text.c_str(), (int32_t)text.size(), nullptr, 0, false, true);
     std::vector<llama_token> toks(n_tok);
     llama_tokenize(vocab, text.c_str(), (int32_t)text.size(), toks.data(), n_tok, false, true);
+
+    if (tokens_only) {
+        printf("[");
+        for (size_t i = 0; i < toks.size(); ++i) printf("%s%d", i ? "," : "", toks[i]);
+        printf("]\n");
+        llama_model_free(model);
+        llama_backend_free();
+        return 0;
+    }
+
+    llama_context_params cparams = llama_context_default_params();
+    cparams.n_ctx = n_ctx;
+    cparams.n_batch = 512;
+    cparams.n_ubatch = 512;
+    cparams.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
+    llama_context * ctx = llama_init_from_model(model, cparams);
+    if (!ctx) { fprintf(stderr, "Failed to init context\n"); return 3; }
 
     if (do_ppl) {
         // Compute exact mean NLL and perplexity over the tokenized text (single-pass teacher forcing)

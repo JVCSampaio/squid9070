@@ -7,7 +7,7 @@ Runs fast, deterministic verification tests across:
   3. Logit cosine similarity & KL divergence parity vs stock llama.cpp (FP16 / Q8_0 / Q4_0 KV)
   4. Greedy decode determinism & bit-exactness (standard vs built-in blk.64 MTP speculative decoding)
   5. Patched ggml-hip.dll (Levers D1+D3) exact parity vs stock ggml-hip.dll
-  6. Long-context Needle-in-a-Haystack retrieval check
+  Use --full to require all three model files and both probes.
 
 Usage:
   python tests/run_all_tests.py [--quick] [--full] [--model-27b PATH] [--model-8b PATH] [--model-kat PATH]
@@ -21,10 +21,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -57,7 +57,7 @@ def compare_logits(ref_path: Path, cand_path: Path) -> dict:
     a = np.fromfile(ref_path, dtype=np.float32)
     b = np.fromfile(cand_path, dtype=np.float32)
     assert len(a) == len(b) and len(a) > 0, f"shape mismatch {len(a)} vs {len(b)}"
-    assert np.all(np.isfinite(b)), "NaN/Inf detected in candidate logits!"
+    assert np.all(np.isfinite(a)) and np.all(np.isfinite(b)), "NaN/Inf detected in candidate logits!"
     cos = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b)))
     diff = np.abs(a - b)
     pa = np.exp(a - a.max()); pa /= pa.sum()
@@ -80,15 +80,33 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--quick", action="store_true", help="Run fast parity checks only (skip 27B multi-run)")
     ap.add_argument("--full", action="store_true", help="Run full parity + MTP + KV quant suite")
+    ap.add_argument("--opt-probe", type=Path, default=PROBE_OPT, help="Patched probe for --full")
     ap.add_argument("--model-27b", default=os.environ.get("SQUID9070_MODEL_27B", ""), help="Path to Qwen3.8-27B GGUF")
     ap.add_argument("--model-8b", default=os.environ.get("SQUID9070_MODEL_8B", ""), help="Path to Qwen3-8B GGUF")
     ap.add_argument("--model-kat", default=os.environ.get("SQUID9070_MODEL_KAT", ""), help="Path to KAT-Coder 35B-A3B GGUF")
+    ap.add_argument("--probe", type=Path, default=PROBE_STK, help="Reference llama_parity_probe built from tests/llama_parity_probe.cpp")
     args = ap.parse_args()
+    if args.quick and args.full:
+        ap.error("choose --quick or --full")
+    if not __debug__:
+        ap.error("run without -O to enable verification")
+    probe = args.probe.resolve()
+    if not probe.is_file():
+        ap.error("reference probe missing: build tests/llama_parity_probe.cpp and set --probe")
 
     MODEL_27B = Path(args.model_27b) if args.model_27b else Path("__unset__")
     MODEL_8B = Path(args.model_8b) if args.model_8b else Path("__unset__")
     MODEL_KAT = Path(args.model_kat) if args.model_kat else Path("__unset__")
 
+    for path in (args.model_8b, args.model_27b, args.model_kat):
+        if path and not Path(path).is_file():
+            ap.error(f"missing GGUF: {path}")
+    if not (MODEL_8B.is_file() or MODEL_KAT.is_file() or (args.full and MODEL_27B.is_file())):
+        ap.error("specify an 8B or KAT model for quick tests, or all models with --full")
+    if args.full and not all(p.is_file() for p in (MODEL_8B, MODEL_27B, MODEL_KAT, args.opt_probe)):
+        ap.error("--full requires all three GGUF models and the optimized probe")
+    tmp = tempfile.TemporaryDirectory()
+    scratch = Path(tmp.name)
     results = {}
     failures = []
 
@@ -103,6 +121,7 @@ def main() -> int:
     for tag, model, env_hint in [
         ("qwen3_8b", MODEL_8B, "SQUID9070_MODEL_8B"),
         ("qwen35_27b", MODEL_27B, "SQUID9070_MODEL_27B"),
+        ("kat", MODEL_KAT, "SQUID9070_MODEL_KAT"),
     ]:
         if not model.is_file():
             print(f"[SKIP] Tokenizer ({tag}): set {env_hint} or pass CLI flag")
@@ -112,14 +131,18 @@ def main() -> int:
         assert p.returncode == 0, f"tokenize failed: {p.stderr}"
         toks = json.loads(p.stdout.strip())
         results[f"tokenize_{tag}"] = toks
-        assert toks["n_tokens"] >= 20, f"unexpected token count {toks['n_tokens']}"
+        reference = run([str(probe), "--tokens-only", "-m", str(model), "--chat", "-p",
+                         "Write a 3-line Python function to compute factorial."])
+        assert reference.returncode == 0, reference.stderr
+        ids = json.loads(reference.stdout)
+        assert ids and toks["tokens"] == ids and toks["n_tokens"] == len(ids), f"token ID mismatch: {tag}"
         print(f"[PASS] Tokenizer ({tag}): n_tokens={toks['n_tokens']}")
 
     # 3. RedSage-Qwen3-8B Exact Logit Parity vs llama.cpp
-    if MODEL_8B.is_file() and PROBE_OPT.is_file():
-        ref8 = ROOT / "benchmarks" / "test_ref_8b.bin"
-        sq8 = ROOT / "benchmarks" / "test_sq_8b.bin"
-        p1 = run([str(PROBE_OPT), "-m", str(MODEL_8B), "-c", "2048", "-p", "The capital of France is", "-n", "0", "--logits-out", str(ref8)])
+    if MODEL_8B.is_file():
+        ref8 = scratch / "test_ref_8b.bin"
+        sq8 = scratch / "test_sq_8b.bin"
+        p1 = run([str(probe), "-m", str(MODEL_8B), "-c", "2048", "-p", "The capital of France is", "-n", "0", "--logits-out", str(ref8)])
         p2 = run([str(SQUID_EXE), "logits", "-m", str(MODEL_8B), "-c", "2048", "-p", "The capital of France is", "--logits-out", str(sq8)])
         assert p1.returncode == 0 and p2.returncode == 0, f"8B parity run failed: {p1.stderr} / {p2.stderr}"
         m8 = compare_logits(ref8, sq8)
@@ -131,9 +154,12 @@ def main() -> int:
         ref8.unlink(missing_ok=True); sq8.unlink(missing_ok=True)
 
     # 3b. KAT-Coder (qwen35moe) Logit Parity vs Stock llama.cpp
-    ref_kat = ROOT / "benchmarks" / "logits_KAT_DYN_STOCK.bin"
-    if MODEL_KAT.is_file() and ref_kat.is_file():
-        sq_kat = ROOT / "benchmarks" / "test_sq_kat.bin"
+    ref_kat = scratch / "logits_KAT_DYN_STOCK.bin"
+    if MODEL_KAT.is_file():
+        reference = run([str(probe), "-m", str(MODEL_KAT), "-c", "2048", "-n", "0",
+                         "-p", "def factorial(n):\n    if n <= 1:\n        return", "--logits-out", str(ref_kat)])
+        assert reference.returncode == 0 and ref_kat.is_file(), reference.stderr
+        sq_kat = scratch / "test_sq_kat.bin"
         p_kat = run([str(SQUID_EXE), "logits", "-m", str(MODEL_KAT), "-c", "2048", "--decode-prefill",
                      "-p", "def factorial(n):\n    if n <= 1:\n        return", "--logits-out", str(sq_kat)])
         assert p_kat.returncode == 0, f"KAT parity failed: {p_kat.stderr}"
@@ -148,13 +174,13 @@ def main() -> int:
         print("[SKIP] KAT-Coder parity: set SQUID9070_MODEL_KAT or pass --model-kat")
 
     # 4. Patched ggml-hip.dll (D1+D3) vs Stock ggml-hip.dll on Qwen3.8-27B
-    if args.full and MODEL_27B.is_file() and PROBE_OPT.is_file() and PROBE_STK.is_file():
-        ref27 = ROOT / "benchmarks" / "logits_STOCK.bin"
-        opt27 = ROOT / "benchmarks" / "test_opt_27b.bin"
+    if args.full:
+        ref27 = scratch / "logits_STOCK.bin"
+        opt27 = scratch / "test_opt_27b.bin"
         prompt = "Write a 3-line Python function to compute factorial."
-        if not ref27.exists():
-            run([str(PROBE_STK), "-m", str(MODEL_27B), "-c", "2048", "--chat", "--no-think", "-p", prompt, "-n", "0", "--logits-out", str(ref27)])
-        p_opt = run([str(PROBE_OPT), "-m", str(MODEL_27B), "-c", "2048", "--chat", "--no-think", "-p", prompt, "-n", "32", "--logits-out", str(opt27)])
+        reference = run([str(probe), "-m", str(MODEL_27B), "-c", "2048", "--chat", "--no-think", "-p", prompt, "-n", "0", "--logits-out", str(ref27)])
+        assert reference.returncode == 0 and ref27.is_file(), reference.stderr
+        p_opt = run([str(args.opt_probe.resolve()), "-m", str(MODEL_27B), "-c", "2048", "--chat", "--no-think", "-p", prompt, "-n", "32", "--logits-out", str(opt27)])
         assert p_opt.returncode == 0, f"opt 27B probe failed: {p_opt.stderr}"
         m_dll = compare_logits(ref27, opt27)
         results["parity_ggml_hip_opt_27b"] = m_dll
@@ -166,7 +192,7 @@ def main() -> int:
 
         # 5. Native squid9070.exe Qwen3.8-27B parity across FP16 / Q8_0 / Q4_0 KV + Lossless MTP!
         for kvt, min_cos in [("f16", 0.996), ("q8_0", 0.995), ("q4_0", 0.990)]:
-            outp = ROOT / "benchmarks" / f"test_sq27_{kvt}.bin"
+            outp = scratch / f"test_sq27_{kvt}.bin"
             p_sq = run([str(SQUID_EXE), "logits", "-m", str(MODEL_27B), "-c", "2048", "--chat", "--no-think",
                         "-p", prompt, "--kv-type", kvt, "--logits-out", str(outp)])
             assert p_sq.returncode == 0, f"squid 27B {kvt} failed: {p_sq.stderr}"
@@ -183,12 +209,13 @@ def main() -> int:
                      "-p", prompt, "-n", "32", "--temp", "0", "--seed", "42"])
         p_mtp = run([str(SQUID_EXE), "generate", "-m", str(MODEL_27B), "-c", "2048", "--chat", "--no-think",
                      "-p", prompt, "-n", "32", "--temp", "0", "--seed", "42", "--mtp", "--draft-k", "1"])
-        ok = (p_std.returncode == 0 and p_mtp.returncode == 0 and p_std.stdout == p_mtp.stdout)
+        ok = (p_std.returncode == 0 and p_mtp.returncode == 0 and bool(p_std.stdout) and p_std.stdout == p_mtp.stdout)
         results["lossless_mtp_27b"] = {"exact_match": ok, "std_len": len(p_std.stdout), "mtp_len": len(p_mtp.stdout)}
         print(f"[{'PASS' if ok else 'FAIL'}] squid9070 27B Lossless MTP bit-exact greedy match: {ok}")
         if not ok:
             failures.append("lossless_mtp_27b")
 
+    tmp.cleanup()
     out_json = ROOT / "benchmarks" / "test_suite_results.json"
     out_json.write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(f"\nSummary: {len(results)} checks, {len(failures)} failures -> {out_json}")
