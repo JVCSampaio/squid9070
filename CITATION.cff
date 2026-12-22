@@ -12,3 +12,6 @@ keywords:
   - GPU computing
   - HIP
   - language model inference
+doi: "10.5281/zenodo.25513622"
+version: "7d5c4ee93270"
+date-released: "2026-12-22"
