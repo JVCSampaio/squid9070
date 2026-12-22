@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use squid9070 in your research, please cite the software and specify the release or commit."
+type: software
+title: "squid9070: A C++20 and HIP inference engine for the Radeon RX 9070 XT"
+authors:
+  - family-names: "Sampaio"
+    given-names: "João Vitor"
+    orcid: "https://orcid.org/0009-0007-5090-0524"
+repository-code: "https://github.com/JVCSampaio/squid9070"
+license: MIT
+keywords:
+  - GPU computing
+  - HIP
+  - language model inference
