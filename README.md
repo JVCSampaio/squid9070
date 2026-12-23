@@ -11,14 +11,43 @@ The method follows [`squid5090`](https://github.com/tensorfish/squid5090)
 (roofline first, one lever per experiment, control-candidate-control trials),
 applied to RDNA 4 instead of carried over from CUDA.
 
+## First run
+
+From the repository root, use Python 3.10+ to preview the KAT-Coder command. This prints the executable, model path and benchmark options without loading weights or running the GPU.
+
+```powershell
+python scripts\reproduce.py kat --dry-run
+```
+
+## Build
+
+Requires an RDNA 4 GPU, Windows 11, the ROCm 7.2 HIP SDK and MSVC build tools.
+The test suite also needs Python 3.10+ with NumPy.
+
+```powershell
+.\scripts\build_all.ps1 -CheckIsa
+```
+
+Copy `amdhip64_7.dll`, `rocblas.dll` and `rocblas\library\` from ROCm 7.2 next to
+`bin\squid9070.exe`, and keep the repository out of paths that contain `;`.
+
+### Check the build
+
+With a supported GGUF in the working directory as `model.gguf`, run one short decode to check that the model loads and the GPU produces tokens.
+
+```powershell
+.\bin\squid9070.exe bench -m .\model.gguf -c 8192 --kv-type q8_0 --pp 512 --tg 128 --reps 1
+```
+
 ## Reproduce the KAT-Coder run
 
 After the [build](#build), point the runner at the local GGUF. It checks the
 SHA-256 of the weights, runs six repetitions and saves a timestamped JSON report.
 
-~~~powershell
-python scripts\reproduce.py kat --model "D:\models\KAT-Coder-V2.5-Dev-APEX-dynamic-v2.gguf"
-~~~
+```powershell
+$model = Read-Host "Full path to KAT-Coder-V2.5-Dev-APEX-dynamic-v2.gguf"
+python scripts\reproduce.py kat --model $model
+```
 
 [All three presets and reference checks](BENCHMARKS.md#reproduce-a-run)
 
@@ -107,18 +136,6 @@ and `gfx942`.
 
 An OpenAI-compatible HTTP server (`/v1/chat/completions` with SSE,
 `/v1/completions`, `/v1/models`) is built in, on Winsock with no extra dependency.
-
-## Build
-
-Requires an RDNA 4 GPU, Windows 11, the ROCm 7.2 HIP SDK and MSVC build tools.
-The test suite also needs Python 3.10+ with NumPy.
-
-```powershell
-.\scripts\build_all.ps1 -CheckIsa
-```
-
-Copy `amdhip64_7.dll`, `rocblas.dll` and `rocblas\library\` from ROCm 7.2 next to
-`bin\squid9070.exe`, and keep the repository out of paths that contain `;`.
 
 ## Usage
 
